@@ -1,6 +1,7 @@
 import cron from 'node-cron';
 import { Client, TextChannel } from 'discord.js';
-import { getReports, ReportRecord, ContestType } from '../data/store';
+import { getReports } from '../data/store';
+import { buildRanking, formatBreakdown } from '../lib/ranking';
 
 export function startWeeklyRankingTask(client: Client): void {
   // 毎週月曜 9:00 JST（UTC 0:00）
@@ -38,10 +39,7 @@ async function postWeeklyRanking(client: Client): Promise<void> {
 
   for (const entry of ranking.filter(r => r.rank <= 3)) {
     const medal = medals[entry.rank - 1];
-    const breakdown = Object.entries(entry.counts)
-      .map(([type, count]) => `${type}×${count}`)
-      .join(', ');
-    lines.push(`${medal} **${entry.name}**　${breakdown}　計${entry.total}回`);
+    lines.push(`${medal} **${entry.name}**　${formatBreakdown(entry.counts)}　計${entry.total}回`);
   }
 
   await thread.send(lines.join('\n'));
@@ -72,27 +70,4 @@ function formatDate(isoStr: string, offsetDays = 0): string {
   const d = new Date(isoStr);
   d.setDate(d.getDate() + offsetDays);
   return `${d.getMonth() + 1}/${d.getDate()}`;
-}
-
-function buildRanking(reports: ReportRecord[]) {
-  const userMap = new Map<string, { name: string; counts: Partial<Record<ContestType, number>>; total: number }>();
-  for (const r of reports) {
-    if (!userMap.has(r.discordUserId)) {
-      userMap.set(r.discordUserId, { name: r.discordDisplayName, counts: {}, total: 0 });
-    }
-    const entry = userMap.get(r.discordUserId)!;
-    entry.counts[r.contestType] = (entry.counts[r.contestType] ?? 0) + 1;
-    entry.total += 1;
-  }
-
-  const sorted = [...userMap.entries()].sort((a, b) => b[1].total - a[1].total);
-  const result: Array<{ rank: number; name: string; counts: Partial<Record<ContestType, number>>; total: number }> = [];
-  for (let i = 0; i < sorted.length; i++) {
-    const [, data] = sorted[i];
-    const rank = i === 0 ? 1
-      : data.total === sorted[i - 1][1].total ? result[i - 1].rank
-      : result[i - 1].rank + 1;
-    result.push({ rank, ...data });
-  }
-  return result;
 }

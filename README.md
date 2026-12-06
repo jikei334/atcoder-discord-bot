@@ -82,6 +82,17 @@ npm run dev      # 開発用起動（ts-node）
 
 > 開発時の `DATABASE_URL` はホスト側から接続するため `@localhost:5432` に変更してください。
 
+### テスト
+
+[Vitest](https://vitest.dev/) でテストを実行します。外部 API（kenkoooo / atcoder.jp）と DB はモックしているため、PostgreSQL やネットワークは不要です。
+
+```bash
+npm test             # 全テストを実行
+npm run test:watch   # ウォッチモード
+```
+
+テストは `test/` 配下に `src/` と同じ構成で配置しています。
+
 ### 本番（コンテナ）
 
 ```bash
