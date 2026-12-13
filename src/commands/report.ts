@@ -18,7 +18,7 @@ import {
   ModalSubmitInteraction,
 } from 'discord.js';
 import { v4 as uuidv4 } from 'uuid';
-import { fetchRecentContests, fetchProblemIds, fetchAcceptedProblems, detectContestType, Contest } from '../api/atcoder';
+import { fetchRecentContests, fetchProblemIds, fetchAcceptedProblems, detectContestType, isDailyTraining, Contest } from '../api/atcoder';
 import { getUser, findReport, findReportById, upsertReport, setReportMessage, ContestType } from '../data/store';
 import { getMemberDisplayName, getMemberAvatarURL } from '../lib/discord';
 
@@ -120,8 +120,25 @@ async function handleCommand(interaction: ChatInputCommandInteraction): Promise<
     return;
   }
 
-  const now = Date.now() / 1000;
-  contests.sort((a, b) => {
+  const { main, dailyTraining } = splitContestsForSelect(contests, Date.now() / 1000);
+  const options = main.map(contestOption);
+  if (dailyTraining.length > 0) {
+    options.push({
+      label: 'AtCoder Daily Training',
+      value: DAILY_TRAINING_OPTION,
+      description: `直近 ${dailyTraining.length} 回から選択`,
+    });
+  }
+
+  await interaction.editReply({ content: 'コンテストを選択してください：', components: [contestSelectRow(options)] });
+}
+
+const MAX_SELECT_OPTIONS = 25;
+const DAILY_TRAINING_OPTION = '__daily_training__';
+
+// 終了済みを終了が新しい順に並べ、開催中・開催予定はその後ろに終了が近い順で並べる
+function sortContestsForSelect(contests: Contest[], now: number): Contest[] {
+  return [...contests].sort((a, b) => {
     const endA = a.start_epoch_second + a.duration_second;
     const endB = b.start_epoch_second + b.duration_second;
     const futureA = endA > now;
@@ -130,19 +147,31 @@ async function handleCommand(interaction: ChatInputCommandInteraction): Promise<
     if (futureA) return endA - endB;                   // 未来同士: 終了が近い順
     return endB - endA;                                // 過去同士: 終了が新しい順
   });
-  const options = contests.slice(0, 25).map(c => ({
+}
+
+// セレクトメニューの上限（25 件）に収まるよう、開催数の多い Daily Training は 1 項目にまとめ、2 段目で回を選ばせる
+export function splitContestsForSelect(contests: Contest[], now: number): { main: Contest[]; dailyTraining: Contest[] } {
+  const sorted = sortContestsForSelect(contests, now);
+  const dailyTraining = sorted.filter(isDailyTraining).slice(0, MAX_SELECT_OPTIONS);
+  const others = sorted.filter(c => !isDailyTraining(c));
+  const main = others.slice(0, dailyTraining.length > 0 ? MAX_SELECT_OPTIONS - 1 : MAX_SELECT_OPTIONS);
+  return { main, dailyTraining };
+}
+
+function contestOption(c: Contest) {
+  return {
     label: c.title,
     value: c.id,
     description: new Date(c.start_epoch_second * 1000).toLocaleDateString('ja-JP', { timeZone: 'Asia/Tokyo' }),
-  }));
+  };
+}
 
+function contestSelectRow(options: { label: string; value: string; description: string }[]) {
   const select = new StringSelectMenuBuilder()
     .setCustomId('report:contest')
     .setPlaceholder('コンテストを選択してください')
     .addOptions(options);
-
-  const row = new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(select);
-  await interaction.editReply({ content: 'コンテストを選択してください：', components: [row] });
+  return new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(select);
 }
 
 async function handleSelectMenu(interaction: StringSelectMenuInteraction): Promise<void> {
@@ -152,6 +181,27 @@ async function handleSelectMenu(interaction: StringSelectMenuInteraction): Promi
   await interaction.deferUpdate();
 
   const contestId = interaction.values[0];
+
+  // 「AtCoder Daily Training」を選んだら、2 段目で回を選ばせる
+  if (contestId === DAILY_TRAINING_OPTION) {
+    let contests: Contest[];
+    try {
+      contests = await fetchRecentContests();
+    } catch {
+      await interaction.editReply({ content: 'コンテスト一覧の取得に失敗しました。', components: [] });
+      return;
+    }
+    const { dailyTraining } = splitContestsForSelect(contests, Date.now() / 1000);
+    if (dailyTraining.length === 0) {
+      await interaction.editReply({ content: '直近の Daily Training が見つかりませんでした。', components: [] });
+      return;
+    }
+    await interaction.editReply({
+      content: 'Daily Training の回を選択してください：',
+      components: [contestSelectRow(dailyTraining.map(contestOption))],
+    });
+    return;
+  }
 
   let contests: Contest[];
   let problemLabels: string[];

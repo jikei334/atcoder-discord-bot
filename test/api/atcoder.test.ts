@@ -249,3 +249,72 @@ describe('fetchAcceptedProblems', () => {
     expect(await fetchAcceptedProblems('jikei', 'abc486', 0)).toEqual([]);
   });
 });
+
+describe('Daily Training など問題を使い回すコンテスト', () => {
+  // 2026/12/11 の ADT（kenkoooo の実データより抜粋）
+  const adtProblems = [
+    { contest_id: 'adt_all_20261211_2', problem_id: 'abc242_d', problem_index: 'G' },
+    { contest_id: 'adt_all_20261211_2', problem_id: 'abc302_c', problem_index: 'E' },
+    { contest_id: 'adt_all_20261211_2', problem_id: 'abc326_a', problem_index: 'B' },
+    { contest_id: 'adt_all_20261211_2', problem_id: 'abc408_a', problem_index: 'A' },
+    { contest_id: 'adt_all_20261211_2', problem_id: 'abc418_e', problem_index: 'H' },
+    // 元の ABC 側の行（ラベルは元のコンテストのもの）
+    { contest_id: 'abc408', problem_id: 'abc408_a', problem_index: 'A' },
+    { contest_id: 'abc326', problem_id: 'abc326_a', problem_index: 'A' },
+  ];
+
+  it('isDailyTraining は adt_ で始まるコンテスト', async () => {
+    const { isDailyTraining } = await loadModule();
+    expect(isDailyTraining(contest('adt_all_20261211_2', 0))).toBe(true);
+    expect(isDailyTraining(contest('adt_top', 0))).toBe(true);
+    expect(isDailyTraining(contest('abc486', 0))).toBe(false);
+  });
+
+  it('問題ラベルは問題 ID の末尾ではなく problem_index（ADT 上のラベル）を使う', async () => {
+    stubFetch({ [KENKOOOO_CONTEST_PROBLEM]: () => jsonResponse(adtProblems) });
+    const { fetchProblemIds } = await loadModule();
+
+    expect(await fetchProblemIds('adt_all_20261211_2')).toEqual(['A', 'B', 'E', 'G', 'H']);
+  });
+
+  it('通常のコンテストは従来どおり問題 ID の末尾を使う（Ex 問題も H のまま）', async () => {
+    stubFetch({
+      [KENKOOOO_CONTEST_PROBLEM]: () => jsonResponse([
+        { contest_id: 'abc233', problem_id: 'abc233_g', problem_index: 'G' },
+        { contest_id: 'abc233', problem_id: 'abc233_h', problem_index: 'Ex' },
+      ]),
+    });
+    const { fetchProblemIds } = await loadModule();
+
+    expect(await fetchProblemIds('abc233')).toEqual(['G', 'H']);
+  });
+
+  it('AC 済み問題も ADT 上のラベルに変換する', async () => {
+    stubFetch({
+      [KENKOOOO_CONTEST_PROBLEM]: () => jsonResponse(adtProblems),
+      [KENKOOOO_SUBMISSIONS]: () => jsonResponse([
+        { id: 1, epoch_second: 0, problem_id: 'abc408_a', contest_id: 'adt_all_20261211_2', user_id: 'jikei', result: 'AC' },
+        { id: 2, epoch_second: 0, problem_id: 'abc326_a', contest_id: 'adt_all_20261211_2', user_id: 'jikei', result: 'AC' },
+        { id: 3, epoch_second: 0, problem_id: 'abc418_e', contest_id: 'adt_all_20261211_2', user_id: 'jikei', result: 'AC' },
+        { id: 4, epoch_second: 0, problem_id: 'abc302_c', contest_id: 'adt_all_20261211_2', user_id: 'jikei', result: 'WA' },
+      ]),
+    });
+    const { fetchAcceptedProblems } = await loadModule();
+
+    expect((await fetchAcceptedProblems('jikei', 'adt_all_20261211_2', 0)).sort()).toEqual(['A', 'B', 'H']);
+  });
+
+  it('contest-problem.json は 10 分間キャッシュする', async () => {
+    const fetchMock = stubFetch({ [KENKOOOO_CONTEST_PROBLEM]: () => jsonResponse(adtProblems) });
+    const { fetchProblemIds } = await loadModule();
+    const calls = () => fetchMock.mock.calls.filter(([url]) => String(url) === KENKOOOO_CONTEST_PROBLEM).length;
+
+    await fetchProblemIds('adt_all_20261211_2');
+    await fetchProblemIds('abc408');
+    expect(calls()).toBe(1);
+
+    vi.setSystemTime(NOW + 10 * 60 * 1000 + 1);
+    await fetchProblemIds('abc408');
+    expect(calls()).toBe(2);
+  });
+});

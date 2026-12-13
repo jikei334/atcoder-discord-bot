@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { buildReportPost, validateReportImage } from '../../src/commands/report';
+import { buildReportPost, splitContestsForSelect, validateReportImage } from '../../src/commands/report';
+import type { Contest } from '../../src/api/atcoder';
 
 const base = {
   reportId: '7d1f3c2e-1111-2222-3333-444455556666',
@@ -57,5 +58,46 @@ describe('validateReportImage', () => {
   it('10MB ちょうどまでは添付でき、超えるとエラー', () => {
     expect(validateReportImage({ contentType: 'image/gif', size: 10 * MB })).toBeNull();
     expect(validateReportImage({ contentType: 'image/gif', size: 10 * MB + 1 })).toBe('添付できる画像は 10MB までです。');
+  });
+});
+
+describe('splitContestsForSelect', () => {
+  const NOW = 1_000_000_000;
+  const HOUR = 3600;
+  const c = (id: string, endOffsetHours: number): Contest => ({
+    id, title: id, start_epoch_second: NOW + (endOffsetHours - 1) * HOUR, duration_second: HOUR, rate_change: '-',
+  });
+
+  it('Daily Training は通常の候補から外し、別にまとめる', () => {
+    const { main, dailyTraining } = splitContestsForSelect([
+      c('abc486', -24), c('adt_easy_1', -2), c('arc234', -48), c('adt_all_1', -1),
+    ], NOW);
+
+    expect(main.map(x => x.id)).toEqual(['abc486', 'arc234']);
+    expect(dailyTraining.map(x => x.id)).toEqual(['adt_all_1', 'adt_easy_1']);
+  });
+
+  it('ADT が多くても通常のコンテストが押し出されない（通常 24 件 + ADT 1 項目で上限 25）', () => {
+    const adts = Array.from({ length: 40 }, (_, i) => c(`adt_all_${i}`, -(i + 1)));
+    const others = Array.from({ length: 30 }, (_, i) => c(`abc${500 - i}`, -(i + 1) * 24));
+    const { main, dailyTraining } = splitContestsForSelect([...adts, ...others], NOW);
+
+    expect(main).toHaveLength(24);
+    expect(main[0].id).toBe('abc500'); // 終了が新しい順
+    expect(dailyTraining).toHaveLength(25);
+    expect(dailyTraining[0].id).toBe('adt_all_0');
+  });
+
+  it('ADT がなければ通常のコンテストを 25 件まで出す', () => {
+    const others = Array.from({ length: 30 }, (_, i) => c(`abc${500 - i}`, -(i + 1) * 24));
+    const { main, dailyTraining } = splitContestsForSelect(others, NOW);
+
+    expect(main).toHaveLength(25);
+    expect(dailyTraining).toEqual([]);
+  });
+
+  it('終了済みを新しい順、その後に開催中・開催予定を終了が近い順', () => {
+    const { main } = splitContestsForSelect([c('future2', 48), c('past2', -48), c('future1', 2), c('past1', -2)], NOW);
+    expect(main.map(x => x.id)).toEqual(['past1', 'past2', 'future1', 'future2']);
   });
 });

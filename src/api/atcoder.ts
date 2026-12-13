@@ -28,9 +28,16 @@ let atcoderPageCache: Contest[] | null = null;
 let atcoderPageCachedAt = 0;
 let awcArchiveCache: Contest[] | null = null;
 let awcArchiveCachedAt = 0;
-let contestProblemCache: { contest_id: string; problem_id: string }[] | null = null;
+interface ContestProblem {
+  contest_id: string;
+  problem_id: string;
+  problem_index: string;
+}
+
+const CONTEST_PROBLEM_URL = 'https://kenkoooo.com/atcoder/resources/contest-problem.json';
+
+let contestProblemCache: ContestProblem[] | null = null;
 let contestProblemCachedAt = 0;
-const problemIdCache = new Map<string, string[]>();
 const CACHE_TTL_MS = 10 * 60 * 1000;
 
 export async function fetchContests(): Promise<Contest[]> {
@@ -135,19 +142,44 @@ export function detectContestType(contest: Contest): ContestType | null {
   return null;
 }
 
+export function isDailyTraining(contest: Contest): boolean {
+  return contest.id.startsWith('adt_');
+}
+
+async function fetchContestProblemList(): Promise<ContestProblem[]> {
+  const now = Date.now();
+  if (contestProblemCache && now - contestProblemCachedAt < CACHE_TTL_MS) return contestProblemCache;
+
+  const res = await fetch(CONTEST_PROBLEM_URL);
+  if (!res.ok) throw new Error(`問題一覧の取得に失敗しました: ${res.status}`);
+  contestProblemCache = (await res.json()) as ContestProblem[];
+  contestProblemCachedAt = now;
+  return contestProblemCache;
+}
+
+// 問題 ID の末尾（abc400_a → A）。Ex 問題も abc233_h → H として扱う
+function labelFromProblemId(problemId: string): string {
+  const parts = problemId.split('_');
+  return parts[parts.length - 1].toUpperCase();
+}
+
+// コンテスト内での問題ラベル。Daily Training や一部の古い ABC のように他のコンテストの問題を
+// 使い回している場合は、問題 ID の末尾が一致しない（adt_… の A 問題が abc408_a など）ため problem_index を使う
+function problemLabel(p: ContestProblem): string {
+  if (!p.problem_id.startsWith(`${p.contest_id}_`) && p.problem_index) return p.problem_index.toUpperCase();
+  return labelFromProblemId(p.problem_id);
+}
+
+// 問題 ID → コンテスト内のラベル
+async function fetchProblemLabelMap(contestId: string): Promise<Map<string, string>> {
+  const problems = await fetchContestProblemList();
+  return new Map(problems.filter(p => p.contest_id === contestId).map(p => [p.problem_id, problemLabel(p)]));
+}
+
 export async function fetchProblemIds(contestId: string): Promise<string[]> {
-  const res = await fetch(`https://kenkoooo.com/atcoder/resources/contest-problem.json`);
-  if (res.ok) {
-    const pairs = (await res.json()) as { contest_id: string; problem_id: string }[];
-    const labels = pairs
-      .filter(p => p.contest_id === contestId)
-      .map(p => {
-        const parts = p.problem_id.split('_');
-        return parts[parts.length - 1].toUpperCase();
-      })
-      .sort();
-    if (labels.length > 0) return labels;
-  }
+  const labelMap = await fetchProblemLabelMap(contestId).catch(() => new Map<string, string>());
+  const labels = [...new Set(labelMap.values())].sort();
+  if (labels.length > 0) return labels;
 
   // kenkoooo にない場合は atcoder.jp のタスクページから取得
   return fetchProblemIdsFromAtCoderJp(contestId);
@@ -171,11 +203,13 @@ export async function fetchAcceptedProblems(atcoderId: string, contestId: string
   const submissions = await fetchUserSubmissions(atcoderId, startEpoch);
   if (!submissions) return [];
 
+  // 問題を使い回すコンテストでは、提出の問題 ID をコンテスト内のラベルに変換する
+  const labelMap = await fetchProblemLabelMap(contestId).catch(() => new Map<string, string>());
+
   const accepted = new Set<string>();
   for (const s of submissions) {
     if (s.contest_id === contestId && s.result === 'AC') {
-      const parts = s.problem_id.split('_');
-      accepted.add(parts[parts.length - 1].toUpperCase());
+      accepted.add(labelMap.get(s.problem_id) ?? labelFromProblemId(s.problem_id));
     }
   }
   return Array.from(accepted);
