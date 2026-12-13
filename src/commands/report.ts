@@ -18,7 +18,7 @@ import {
 } from 'discord.js';
 import { v4 as uuidv4 } from 'uuid';
 import { fetchRecentContests, fetchProblemIds, fetchAcceptedProblems, detectContestType, Contest } from '../api/atcoder';
-import { getUser, findReport, upsertReport, ContestType } from '../data/store';
+import { getUser, findReport, findReportById, upsertReport, setReportMessage, ContestType } from '../data/store';
 import { getMemberDisplayName, getMemberAvatarURL } from '../lib/discord';
 
 function colorFromUserId(userId: string): number {
@@ -32,13 +32,23 @@ export const data = new SlashCommandBuilder()
   .setName('report')
   .setDescription('コンテストへの参加を報告します');
 
-// インタラクション間で状態を保持するための一時ストア（メモリ内）
-const sessions = new Map<string, {
-  contest: Contest;
+const DEFAULT_PROBLEM_LABELS = ['A', 'B', 'C', 'D', 'E', 'F', 'G'];
+
+interface ReportSession {
+  mode: 'new' | 'edit';
+  reportId?: string; // edit のとき、修正対象の報告
+  contestId: string;
+  contestName: string;
   contestType: ContestType;
+  contestStartDate: string; // YYYY-MM-DD（JST）
   problemLabels: string[];
   selected: Set<string>;
-}>();
+  comment: string; // 「送信」だけ押したときに使う感想（修正時は既存の感想）
+  target?: { channelId: string; messageId: string }; // 書き換える投稿（修正ボタンを押した投稿）
+}
+
+// インタラクション間で状態を保持するための一時ストア（メモリ内）
+const sessions = new Map<string, ReportSession>();
 
 export async function execute(interaction: Interaction): Promise<void> {
   if (interaction.isChatInputCommand()) {
@@ -123,7 +133,7 @@ async function handleSelectMenu(interaction: StringSelectMenuInteraction): Promi
   const contestType: ContestType = detectedType ?? 'Other';
 
   if (problemLabels.length === 0) {
-    problemLabels = ['A', 'B', 'C', 'D', 'E', 'F', 'G'];
+    problemLabels = DEFAULT_PROBLEM_LABELS;
   }
 
   // AtCoder ID が登録済みなら AC 済み問題を自動チェック
@@ -138,16 +148,62 @@ async function handleSelectMenu(interaction: StringSelectMenuInteraction): Promi
     }
   }
 
-  sessions.set(interaction.user.id, { contest, contestType, problemLabels, selected: autoChecked });
+  const contestStartDate = new Date(contest.start_epoch_second * 1000)
+    .toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' }); // YYYY-MM-DD
 
-  await interaction.editReply(buildProblemSelectionMessage(problemLabels, autoChecked, contest.title));
+  const session: ReportSession = {
+    mode: 'new',
+    contestId: contest.id,
+    contestName: contest.title,
+    contestType,
+    contestStartDate,
+    problemLabels,
+    selected: autoChecked,
+    comment: '',
+  };
+  sessions.set(interaction.user.id, session);
+
+  await interaction.editReply(buildProblemSelectionMessage(session));
 }
 
-function buildProblemSelectionMessage(
-  problemLabels: string[],
-  selected: Set<string>,
-  contestTitle: string,
-) {
+// 投稿の「修正」ボタン：本人だけが、自分にだけ見える画面で解いた問題・感想を修正できる
+async function startEdit(interaction: ButtonInteraction, reportId: string): Promise<void> {
+  const report = await findReportById(reportId);
+  if (!report) {
+    await interaction.reply({ content: '報告が見つかりませんでした（削除された可能性があります）。', flags: MessageFlags.Ephemeral });
+    return;
+  }
+  if (report.discordUserId !== interaction.user.id) {
+    await interaction.reply({ content: '自分の報告だけ修正できます。', flags: MessageFlags.Ephemeral });
+    return;
+  }
+
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+  const fetched = await fetchProblemIds(report.contestId).catch(() => [] as string[]);
+  const baseLabels = fetched.length > 0 ? fetched : DEFAULT_PROBLEM_LABELS;
+  // 問題一覧にない解答済み問題（手入力など）も選択肢に残す
+  const problemLabels = [...baseLabels, ...report.solvedProblems.filter(l => !baseLabels.includes(l))];
+
+  const session: ReportSession = {
+    mode: 'edit',
+    reportId: report.id,
+    contestId: report.contestId,
+    contestName: report.contestName,
+    contestType: report.contestType,
+    contestStartDate: report.contestStartDate,
+    problemLabels,
+    selected: new Set(report.solvedProblems),
+    comment: report.comment,
+    target: { channelId: interaction.channelId, messageId: interaction.message.id },
+  };
+  sessions.set(interaction.user.id, session);
+
+  await interaction.editReply(buildProblemSelectionMessage(session));
+}
+
+function buildProblemSelectionMessage(session: ReportSession) {
+  const { problemLabels, selected } = session;
   const rows: ActionRowBuilder<ButtonBuilder>[] = [];
 
   // 問題ボタン（1行に最大5個）
@@ -172,14 +228,19 @@ function buildProblemSelectionMessage(
       .setStyle(ButtonStyle.Primary),
     new ButtonBuilder()
       .setCustomId('report:submit')
-      .setLabel('送信')
+      .setLabel(session.mode === 'edit' ? '更新' : '送信')
       .setStyle(ButtonStyle.Danger),
   );
   rows.push(actionRow);
 
   const checkedList = problemLabels.filter(l => selected.has(l)).join(', ') || 'なし';
+  const lines = session.mode === 'edit'
+    ? [`**${session.contestName}** の報告を修正します。`]
+    : [`**${session.contestName}** に参加した問題を選択してください。`];
+  lines.push(`現在の選択: ${checkedList}`);
+  if (session.mode === 'edit' && session.comment) lines.push(`現在の感想: 「${session.comment}」`);
   return {
-    content: `**${contestTitle}** に参加した問題を選択してください。\n現在の選択: ${checkedList}`,
+    content: lines.join('\n'),
     components: rows,
   };
 }
@@ -198,30 +259,36 @@ async function handleButton(interaction: ButtonInteraction): Promise<void> {
     } else {
       session.selected.add(param);
     }
-    await interaction.update(buildProblemSelectionMessage(session.problemLabels, session.selected, session.contest.title));
+    await interaction.update(buildProblemSelectionMessage(session));
     return;
   }
 
   if (action === 'comment') {
+    const commentInput = new TextInputBuilder()
+      .setCustomId('comment_input')
+      .setLabel('感想')
+      .setStyle(TextInputStyle.Short)
+      .setRequired(false)
+      .setMaxLength(200);
+    // 修正時は既存の感想を初期値にする
+    const currentComment = sessions.get(interaction.user.id)?.comment;
+    if (currentComment) commentInput.setValue(currentComment);
+
     const modal = new ModalBuilder()
       .setCustomId('report:comment_modal')
       .setTitle('一言感想（任意）')
-      .addComponents(
-        new ActionRowBuilder<TextInputBuilder>().addComponents(
-          new TextInputBuilder()
-            .setCustomId('comment_input')
-            .setLabel('感想')
-            .setStyle(TextInputStyle.Short)
-            .setRequired(false)
-            .setMaxLength(200)
-        )
-      );
+      .addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(commentInput));
     await interaction.showModal(modal);
     return;
   }
 
   if (action === 'submit') {
-    await submitReport(interaction, '');
+    await submitReport(interaction, sessions.get(interaction.user.id)?.comment ?? '');
+    return;
+  }
+
+  if (action === 'edit') {
+    await startEdit(interaction, param);
     return;
   }
 }
@@ -249,19 +316,19 @@ async function submitReport(
   const solvedProblems = session.problemLabels.filter(l => session.selected.has(l));
   const displayName = getMemberDisplayName(interaction);
 
-  const existing = await findReport(interaction.user.id, session.contest.id);
-
-  const contestStartDate = new Date(session.contest.start_epoch_second * 1000)
-    .toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' }); // YYYY-MM-DD
+  // 修正ボタンからは報告 ID で、/report からは同じコンテストへの既存報告を探す（あれば上書き）
+  const existing = session.mode === 'edit' && session.reportId
+    ? await findReportById(session.reportId)
+    : await findReport(interaction.user.id, session.contestId);
 
   const record = {
     id: existing?.id ?? uuidv4(),
     discordUserId: interaction.user.id,
     discordDisplayName: displayName,
-    contestId: session.contest.id,
-    contestName: session.contest.title,
+    contestId: session.contestId,
+    contestName: session.contestName,
     contestType: session.contestType,
-    contestStartDate,
+    contestStartDate: session.contestStartDate,
     solvedProblems,
     comment,
     reportedAt: new Date().toISOString(),
@@ -269,26 +336,86 @@ async function submitReport(
 
   await upsertReport(record);
 
+  const post = buildReportPost({
+    reportId: record.id,
+    userId: interaction.user.id,
+    displayName,
+    avatarURL: getMemberAvatarURL(interaction),
+    contestName: session.contestName,
+    solvedProblems,
+    comment,
+  });
+
+  const doneMessage = existing ? '報告を更新しました！' : '報告を受け付けました！';
+  if (interaction.isButton()) {
+    await interaction.update({ content: doneMessage, components: [] });
+  } else {
+    await interaction.reply({ content: doneMessage, flags: MessageFlags.Ephemeral });
+  }
+
+  const target = session.target
+    ?? (existing?.channelId && existing.messageId
+      ? { channelId: existing.channelId, messageId: existing.messageId }
+      : undefined);
+  await publishReport(interaction, record.id, target, post);
+}
+
+export function buildReportPost(params: {
+  reportId: string;
+  userId: string;
+  displayName: string;
+  avatarURL: string;
+  contestName: string;
+  solvedProblems: string[];
+  comment: string;
+}) {
+  const { solvedProblems, comment } = params;
   const solvedText = solvedProblems.length > 0
     ? `${solvedProblems.join(', ')}（${solvedProblems.length}完）`
     : 'なし';
 
   const lines = [
-    `🎉 **${session.contest.title}** に参加！`,
+    `🎉 **${params.contestName}** に参加！`,
     `✅ 解いた問題: ${solvedText}`,
   ];
   if (comment) lines.push(`💬「${comment}」`);
 
   const embed = new EmbedBuilder()
-    .setAuthor({ name: displayName, iconURL: getMemberAvatarURL(interaction) })
+    .setAuthor({ name: params.displayName, iconURL: params.avatarURL })
     .setDescription(lines.join('\n'))
-    .setColor(colorFromUserId(interaction.user.id));
+    .setColor(colorFromUserId(params.userId));
 
-  if (interaction.isButton()) {
-    await interaction.update({ content: '報告を受け付けました！', components: [] });
-  } else {
-    await interaction.reply({ content: '報告を受け付けました！', ephemeral: true });
+  const editRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`report:edit:${params.reportId}`)
+      .setLabel('修正')
+      .setEmoji('✏️')
+      .setStyle(ButtonStyle.Secondary),
+  );
+
+  return { embeds: [embed], components: [editRow] };
+}
+
+// 既存の投稿があれば書き換え、なければ（削除済みも含む）新しく投稿して、投稿先を保存する
+async function publishReport(
+  interaction: ButtonInteraction | ModalSubmitInteraction,
+  reportId: string,
+  target: { channelId: string; messageId: string } | undefined,
+  post: ReturnType<typeof buildReportPost>,
+): Promise<void> {
+  if (target) {
+    try {
+      const channel = await interaction.client.channels.fetch(target.channelId);
+      if (channel?.isTextBased()) {
+        await channel.messages.edit(target.messageId, post);
+        await setReportMessage(reportId, target.channelId, target.messageId);
+        return;
+      }
+    } catch (err) {
+      console.error('[report] 既存の投稿を書き換えられなかったため、新しく投稿します:', err);
+    }
   }
 
-  await (interaction.channel as GuildTextBasedChannel).send({ embeds: [embed] });
+  const message = await (interaction.channel as GuildTextBasedChannel).send(post);
+  await setReportMessage(reportId, message.channelId, message.id);
 }

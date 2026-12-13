@@ -15,6 +15,8 @@ export function makeReport(overrides: Partial<ReportRecord> = {}): ReportRecord 
     solvedProblems: ['A', 'B'],
     comment: '',
     reportedAt: '2026-12-01T13:00:00.000Z',
+    channelId: null,
+    messageId: null,
     ...overrides,
   };
 }

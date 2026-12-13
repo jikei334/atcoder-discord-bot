@@ -1,0 +1,44 @@
+import { describe, expect, it } from 'vitest';
+import { buildReportPost } from '../../src/commands/report';
+
+const base = {
+  reportId: '7d1f3c2e-1111-2222-3333-444455556666',
+  userId: '123456789012345678',
+  displayName: 'Server Nick',
+  avatarURL: 'https://cdn.example.com/member.png',
+  contestName: 'ABC486',
+};
+
+describe('buildReportPost', () => {
+  it('解いた問題・感想を Embed にまとめる', () => {
+    const post = buildReportPost({ ...base, solvedProblems: ['A', 'B', 'C', 'D'], comment: 'Dまで順調だった' });
+    const embed = post.embeds[0].toJSON();
+
+    expect(embed.author).toEqual({ name: 'Server Nick', icon_url: 'https://cdn.example.com/member.png' });
+    expect(embed.description).toBe([
+      '🎉 **ABC486** に参加！',
+      '✅ 解いた問題: A, B, C, D（4完）',
+      '💬「Dまで順調だった」',
+    ].join('\n'));
+  });
+
+  it('解いた問題がなければ「なし」、感想がなければ感想行を出さない', () => {
+    const post = buildReportPost({ ...base, solvedProblems: [], comment: '' });
+    expect(post.embeds[0].toJSON().description).toBe('🎉 **ABC486** に参加！\n✅ 解いた問題: なし');
+  });
+
+  it('報告 ID 付きの「修正」ボタンを付ける', () => {
+    const post = buildReportPost({ ...base, solvedProblems: ['A'], comment: '' });
+    const [button] = post.components[0].toJSON().components;
+
+    expect(button).toMatchObject({ custom_id: `report:edit:${base.reportId}`, label: '修正' });
+    // customId は 100 文字まで
+    expect(`report:edit:${base.reportId}`.length).toBeLessThanOrEqual(100);
+  });
+
+  it('同じユーザーなら毎回同じ色になる', () => {
+    const a = buildReportPost({ ...base, solvedProblems: [], comment: '' }).embeds[0].toJSON().color;
+    const b = buildReportPost({ ...base, solvedProblems: ['A'], comment: 'x' }).embeds[0].toJSON().color;
+    expect(a).toBe(b);
+  });
+});
