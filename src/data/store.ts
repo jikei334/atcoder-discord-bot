@@ -16,6 +16,8 @@ export interface ReportRecord {
   solvedProblems: string[];
   comment: string;
   reportedAt: string;
+  channelId: string | null; // Discord に投稿したメッセージのチャンネル（未投稿なら null）
+  messageId: string | null;
 }
 
 export type ContestType = 'ABC' | 'ARC' | 'AGC' | 'AHC-Short' | 'AHC-Long' | 'AWC' | 'Other';
@@ -39,6 +41,8 @@ export function rowToReport(row: any): ReportRecord {
     solvedProblems: row.solved_problems as string[],
     comment: row.comment,
     reportedAt: row.reported_at,
+    channelId: row.channel_id ?? null,
+    messageId: row.message_id ?? null,
   };
 }
 
@@ -91,7 +95,15 @@ export async function findReport(discordUserId: string, contestId: string): Prom
   return rowToReport(rows[0]);
 }
 
-export async function upsertReport(record: ReportRecord): Promise<void> {
+export async function findReportById(id: string): Promise<ReportRecord | null> {
+  const db = getPool();
+  const { rows } = await db.query('SELECT * FROM reports WHERE id = $1', [id]);
+  if (rows.length === 0) return null;
+  return rowToReport(rows[0]);
+}
+
+// channel_id / message_id はここでは更新しない（投稿後に setReportMessage で保存する）
+export async function upsertReport(record: Omit<ReportRecord, 'channelId' | 'messageId'>): Promise<void> {
   const db = getPool();
   await db.query(
     `INSERT INTO reports (
@@ -119,6 +131,14 @@ export async function upsertReport(record: ReportRecord): Promise<void> {
       record.comment,
       record.reportedAt,
     ],
+  );
+}
+
+export async function setReportMessage(id: string, channelId: string, messageId: string): Promise<void> {
+  const db = getPool();
+  await db.query(
+    'UPDATE reports SET channel_id = $2, message_id = $3 WHERE id = $1',
+    [id, channelId, messageId],
   );
 }
 

@@ -87,6 +87,8 @@ describe('GET /api/reports', () => {
       solvedProblems: ['A', 'B', 'C'],
       comment: 'good',
       reportedAt: '2026-12-04T13:00:00.000Z',
+      channelId: null,
+      messageId: null,
     }]);
     expect(query).toHaveBeenCalledWith(expect.stringContaining('WHERE discord_user_id = $1'), ['user-1']);
   });

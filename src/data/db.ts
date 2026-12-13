@@ -36,6 +36,10 @@ export async function initDb(): Promise<void> {
     )
   `);
 
+  // Discord に投稿したメッセージ（修正時に書き換えるため）。Web UI から追加した報告や古い報告は NULL
+  await db.query('ALTER TABLE reports ADD COLUMN IF NOT EXISTS channel_id TEXT');
+  await db.query('ALTER TABLE reports ADD COLUMN IF NOT EXISTS message_id TEXT');
+
   await db.query(`
     CREATE TABLE IF NOT EXISTS config (
       key TEXT PRIMARY KEY,
