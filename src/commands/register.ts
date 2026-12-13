@@ -1,5 +1,6 @@
 import { ChatInputCommandInteraction, Interaction, SlashCommandBuilder } from 'discord.js';
 import { setUser } from '../data/store';
+import { getMemberDisplayName } from '../lib/discord';
 
 export const data = new SlashCommandBuilder()
   .setName('register')
@@ -17,7 +18,7 @@ async function _execute(interaction: ChatInputCommandInteraction): Promise<void>
   const atcoderId = interaction.options.getString('atcoder_id', true).trim();
   await setUser(interaction.user.id, {
     atcoderId,
-    discordDisplayName: interaction.user.displayName,
+    discordDisplayName: getMemberDisplayName(interaction),
   });
 
   await interaction.reply({

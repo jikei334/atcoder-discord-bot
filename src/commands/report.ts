@@ -19,6 +19,7 @@ import {
 import { v4 as uuidv4 } from 'uuid';
 import { fetchRecentContests, fetchProblemIds, fetchAcceptedProblems, detectContestType, Contest } from '../api/atcoder';
 import { getUser, findReport, upsertReport, ContestType } from '../data/store';
+import { getMemberDisplayName, getMemberAvatarURL } from '../lib/discord';
 
 function colorFromUserId(userId: string): number {
   let hash = 0;
@@ -246,7 +247,7 @@ async function submitReport(
   sessions.delete(interaction.user.id);
 
   const solvedProblems = session.problemLabels.filter(l => session.selected.has(l));
-  const displayName = interaction.user.displayName;
+  const displayName = getMemberDisplayName(interaction);
 
   const existing = await findReport(interaction.user.id, session.contest.id);
 
@@ -279,7 +280,7 @@ async function submitReport(
   if (comment) lines.push(`💬「${comment}」`);
 
   const embed = new EmbedBuilder()
-    .setAuthor({ name: displayName, iconURL: interaction.user.displayAvatarURL() })
+    .setAuthor({ name: displayName, iconURL: getMemberAvatarURL(interaction) })
     .setDescription(lines.join('\n'))
     .setColor(colorFromUserId(interaction.user.id));
 
