@@ -7,6 +7,9 @@ const GITHUB_REPO = 'jikei334/atcoder-discord-bot';
 const REPO_URL = `https://github.com/${GITHUB_REPO}.git`;
 const REPO_BRANCH = 'main';
 
+// Amazon Linux 2023（ap-northeast-1）。2026-12 時点で稼働中のインスタンスと同じ AMI
+const AMI_ID = 'ami-0d71b1617df761282';
+
 export class BotStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props?: cdk.StackProps) {
     super(scope, id, props);
@@ -138,7 +141,10 @@ EOF`,
         subnetType: ec2.SubnetType.PUBLIC,
       },
       instanceType: ec2.InstanceType.of(ec2.InstanceClass.T3, ec2.InstanceSize.MICRO),
-      machineImage: ec2.MachineImage.latestAmazonLinux2023(),
+      // latestAmazonLinux2023() は新しい AMI が出るたびにインスタンスを置き換えてしまうため固定する
+      // （.env がルートボリュームにあり、データ用 EBS も旧インスタンスに付いたままになる）
+      // OS を更新するときは、バックアップを取ってから AMI_ID を書き換えて意図的に置き換える
+      machineImage: ec2.MachineImage.genericLinux({ [this.region]: AMI_ID }),
       securityGroup: sg,
       role,
       userData,
