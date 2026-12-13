@@ -15,7 +15,7 @@ export async function execute(interaction: Interaction): Promise<void> {
     '',
     '### `/report`',
     'コンテスト参加を報告します。',
-    '1. 直近のコンテスト一覧から参加したものを選択',
+    '1. 直近のコンテスト一覧から参加したものを選択（Daily Training は「AtCoder Daily Training」から回を選択）',
     '2. 解いた問題をボタンで選択（登録済みなら AC 済みを自動チェック）',
     '3. 必要なら「感想を入力」で一言追加',
     '4. 「送信」でチャンネルに投稿',
