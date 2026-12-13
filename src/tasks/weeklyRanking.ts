@@ -1,11 +1,20 @@
 import cron from 'node-cron';
 import { Client, TextChannel } from 'discord.js';
-import { getReports } from '../data/store';
+import { getReports, ReportRecord } from '../data/store';
 import { buildRanking, formatBreakdown } from '../lib/ranking';
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
+
+export interface WeekRange {
+  start: string; // 月曜（YYYY-MM-DD, JST）
+  end: string;   // 翌週の月曜（排他）
+  last: string;  // 日曜（表示用）
+}
+
 export function startWeeklyRankingTask(client: Client): void {
-  // 毎週月曜 9:00 JST（UTC 0:00）
-  cron.schedule('0 0 * * 1', () => postWeeklyRanking(client), { timezone: 'Asia/Tokyo' });
+  // 毎週月曜 9:00 JST
+  cron.schedule('0 9 * * 1', () => postWeeklyRanking(client), { timezone: 'Asia/Tokyo' });
 }
 
 async function postWeeklyRanking(client: Client): Promise<void> {
@@ -15,59 +24,58 @@ async function postWeeklyRanking(client: Client): Promise<void> {
   const channel = await client.channels.fetch(channelId).catch(() => null);
   if (!channel || !(channel instanceof TextChannel)) return;
 
-  const { start, end } = getLastWeekRange();
-  const startDate = start.slice(0, 10);
-  const endDate = end.slice(0, 10);
-  const reports = (await getReports()).filter(r => {
+  const messages = buildWeeklyRankingMessages(await getReports(), getLastWeekRange());
+  if (!messages) return;
+
+  const summaryMessage = await channel.send(messages.summary);
+  const thread = await summaryMessage.startThread({ name: messages.threadName });
+  await thread.send(messages.body);
+}
+
+// 直前の月曜〜日曜（JST）。月曜に実行すると前週、それ以外の曜日でも直近の完了した週を返す
+export function getLastWeekRange(now: Date = new Date()): WeekRange {
+  // JST の壁時計を UTC の日付フィールドに載せて、暦日として計算する
+  const jst = new Date(now.getTime() + JST_OFFSET_MS);
+  const daysSinceMonday = (jst.getUTCDay() + 6) % 7; // 月曜=0 … 日曜=6
+  const thisMonday = Date.UTC(jst.getUTCFullYear(), jst.getUTCMonth(), jst.getUTCDate() - daysSinceMonday);
+  const toDate = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+
+  return {
+    start: toDate(thisMonday - 7 * DAY_MS),
+    end: toDate(thisMonday),
+    last: toDate(thisMonday - DAY_MS),
+  };
+}
+
+// 'YYYY-MM-DD' → 'M/D'
+export function formatMonthDay(date: string): string {
+  const [, month, day] = date.split('-').map(Number);
+  return `${month}/${day}`;
+}
+
+// 参加者がいない週は null（投稿をスキップする）
+export function buildWeeklyRankingMessages(
+  reports: ReportRecord[],
+  range: WeekRange,
+): { summary: string; threadName: string; body: string } | null {
+  const inRange = reports.filter(r => {
     const d = r.contestStartDate ?? r.reportedAt.slice(0, 10);
-    return d >= startDate && d < endDate;
+    return d >= range.start && d < range.end;
   });
 
-  if (reports.length === 0) return;
+  const ranking = buildRanking(inRange);
+  if (ranking.length === 0) return null;
 
-  const ranking = buildRanking(reports);
-  if (ranking.length === 0) return;
-
-  const startLabel = start.slice(0, 10).replace(/-/g, '/').replace(/^[0-9]+\//, m => m);
-  const endLabel = new Date(new Date(end).getTime() - 1).toISOString().slice(0, 10).replace(/-/g, '/');
-
-  const summaryMessage = await channel.send(`📊 今週のランキング（${formatDate(start)}〜${formatDate(end, -1)}）`);
-  const thread = await summaryMessage.startThread({ name: `週次ランキング ${formatDate(start)}〜${formatDate(end, -1)}` });
-
+  const period = `${formatMonthDay(range.start)}〜${formatMonthDay(range.last)}`;
   const medals = ['🥇', '🥈', '🥉'];
-  const lines: string[] = [`📊 **週次ランキング**（${formatDate(start)}〜${formatDate(end, -1)}）`, ''];
-
+  const lines: string[] = [`📊 **週次ランキング**（${period}）`, ''];
   for (const entry of ranking.filter(r => r.rank <= 3)) {
-    const medal = medals[entry.rank - 1];
-    lines.push(`${medal} **${entry.name}**　${formatBreakdown(entry.counts)}　計${entry.total}回`);
+    lines.push(`${medals[entry.rank - 1]} **${entry.name}**　${formatBreakdown(entry.counts)}　計${entry.total}回`);
   }
 
-  await thread.send(lines.join('\n'));
-}
-
-function getLastWeekRange(): { start: string; end: string } {
-  const now = new Date();
-  // 直前の月曜 0:00 JST を起点にする
-  const jstOffset = 9 * 60 * 60 * 1000;
-  const jstNow = new Date(now.getTime() + jstOffset);
-  const dayOfWeek = jstNow.getUTCDay(); // 月曜=1
-  const daysToLastMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
-
-  const lastMonday = new Date(jstNow);
-  lastMonday.setUTCDate(jstNow.getUTCDate() - daysToLastMonday - 7);
-  lastMonday.setUTCHours(0, 0, 0, 0);
-
-  const nextMonday = new Date(lastMonday);
-  nextMonday.setUTCDate(lastMonday.getUTCDate() + 7);
-
-  // JST の文字列として扱うため UTC 時刻からオフセットを引く
-  const toJstIso = (d: Date) => new Date(d.getTime() - jstOffset).toISOString().replace('Z', '+09:00');
-
-  return { start: toJstIso(lastMonday), end: toJstIso(nextMonday) };
-}
-
-function formatDate(isoStr: string, offsetDays = 0): string {
-  const d = new Date(isoStr);
-  d.setDate(d.getDate() + offsetDays);
-  return `${d.getMonth() + 1}/${d.getDate()}`;
+  return {
+    summary: `📊 今週のランキング（${period}）`,
+    threadName: `週次ランキング ${period}`,
+    body: lines.join('\n'),
+  };
 }
