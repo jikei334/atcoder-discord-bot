@@ -46,6 +46,8 @@ fi
 echo "Instance: $INSTANCE_ID"
 
 # スクリプト本体と引数を Base64 で渡す（引数はコミット SHA などの英数字を想定）
+# bash -s で stdin から読ませると、docker-compose exec/run がスクリプトの残りを stdin として
+# 読み込んでしまい、後続の行が実行されずに正常終了する。一時ファイルに書き出してから実行する
 REMOTE_SCRIPT=$(base64 -w0 < "$SCRIPT")
 ARGS="$*"
 
@@ -57,7 +59,7 @@ cat > "$TMPFILE" << EOF
   "DocumentName": "AWS-RunShellScript",
   "TimeoutSeconds": 60,
   "Parameters": {
-    "commands": ["echo ${REMOTE_SCRIPT} | base64 -d | bash -s -- ${ARGS}"],
+    "commands": ["f=\$(mktemp) && echo ${REMOTE_SCRIPT} | base64 -d > \"\$f\" && bash \"\$f\" ${ARGS} < /dev/null; rc=\$?; rm -f \"\$f\"; exit \$rc"],
     "executionTimeout": ["${TIMEOUT}"]
   }
 }
