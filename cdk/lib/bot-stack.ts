@@ -173,7 +173,8 @@ EOF`,
           'token.actions.githubusercontent.com:sub': `repo:${GITHUB_REPO}:ref:refs/heads/${REPO_BRANCH}`,
         },
       }),
-      description: 'GitHub Actions から SSM 経由でアプリをデプロイするためのロール',
+      // IAM の description は ASCII / Latin-1 のみ使用可（日本語不可）
+      description: 'Deploy role for GitHub Actions (runs app deploy via SSM)',
       maxSessionDuration: cdk.Duration.hours(1),
     });
     deployRole.addToPolicy(new iam.PolicyStatement({
