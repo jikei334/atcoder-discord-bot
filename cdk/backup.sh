@@ -1,6 +1,6 @@
 #!/bin/bash
 # cdk deploy / アプリのデプロイ前に実行されるバックアップスクリプト
-# バックアップ先: EC2内 /opt/atcoder-bot/backups/ (EBS上)
+# バックアップ先: EC2内 /opt/atcoder-bot/postgres_data/backups/（データ用 EBS 上。インスタンスを作り直しても残る）
 
 set -euo pipefail
 
