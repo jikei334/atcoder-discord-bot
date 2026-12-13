@@ -1,5 +1,6 @@
 import {
   ActionRowBuilder,
+  AttachmentBuilder,
   ButtonBuilder,
   ButtonStyle,
   ChatInputCommandInteraction,
@@ -28,9 +29,35 @@ function colorFromUserId(userId: string): number {
   return 0x404040 + (hash % 0xBFBFBF);
 }
 
+// Bot がアップロードできるファイルサイズの上限（ブーストなしのサーバー）
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+
 export const data = new SlashCommandBuilder()
   .setName('report')
-  .setDescription('コンテストへの参加を報告します');
+  .setDescription('コンテストへの参加を報告します')
+  .addAttachmentOption(option =>
+    option
+      .setName('image')
+      .setNameLocalization('ja', '画像')
+      .setDescription('報告に添付する画像・GIF（任意、10MB まで）')
+      .setRequired(false)
+  );
+
+interface ReportImage {
+  url: string;
+  name: string;
+}
+
+// 添付ファイルが画像として投稿できるか。問題があればエラーメッセージを返す
+export function validateReportImage(attachment: { contentType: string | null; size: number }): string | null {
+  if (!attachment.contentType?.startsWith('image/')) {
+    return '添付できるのは画像（GIF・PNG・JPEG など）だけです。';
+  }
+  if (attachment.size > MAX_IMAGE_BYTES) {
+    return '添付できる画像は 10MB までです。';
+  }
+  return null;
+}
 
 const DEFAULT_PROBLEM_LABELS = ['A', 'B', 'C', 'D', 'E', 'F', 'G'];
 
@@ -45,10 +72,13 @@ interface ReportSession {
   selected: Set<string>;
   comment: string; // 「送信」だけ押したときに使う感想（修正時は既存の感想）
   target?: { channelId: string; messageId: string }; // 書き換える投稿（修正ボタンを押した投稿）
+  image?: ReportImage; // /report で添付された画像（修正時は既存の投稿の画像をそのまま残す）
 }
 
 // インタラクション間で状態を保持するための一時ストア（メモリ内）
 const sessions = new Map<string, ReportSession>();
+// /report 実行時に添付された画像（コンテストを選ぶまで保持する）
+const pendingImages = new Map<string, ReportImage>();
 
 export async function execute(interaction: Interaction): Promise<void> {
   if (interaction.isChatInputCommand()) {
@@ -63,6 +93,18 @@ export async function execute(interaction: Interaction): Promise<void> {
 }
 
 async function handleCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+  const attachment = interaction.options.getAttachment('image');
+  if (attachment) {
+    const error = validateReportImage(attachment);
+    if (error) {
+      await interaction.reply({ content: error, flags: MessageFlags.Ephemeral });
+      return;
+    }
+    pendingImages.set(interaction.user.id, { url: attachment.url, name: attachment.name });
+  } else {
+    pendingImages.delete(interaction.user.id);
+  }
+
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
   let contests: Contest[];
@@ -160,7 +202,9 @@ async function handleSelectMenu(interaction: StringSelectMenuInteraction): Promi
     problemLabels,
     selected: autoChecked,
     comment: '',
+    image: pendingImages.get(interaction.user.id),
   };
+  pendingImages.delete(interaction.user.id);
   sessions.set(interaction.user.id, session);
 
   await interaction.editReply(buildProblemSelectionMessage(session));
@@ -357,7 +401,7 @@ async function submitReport(
     ?? (existing?.channelId && existing.messageId
       ? { channelId: existing.channelId, messageId: existing.messageId }
       : undefined);
-  await publishReport(interaction, record.id, target, post);
+  await publishReport(interaction, record.id, target, post, session.image);
 }
 
 export function buildReportPost(params: {
@@ -402,12 +446,17 @@ async function publishReport(
   reportId: string,
   target: { channelId: string; messageId: string } | undefined,
   post: ReturnType<typeof buildReportPost>,
+  image: ReportImage | undefined,
 ): Promise<void> {
+  // 添付 URL は期限付きなので、Bot がダウンロードして投稿に添付し直す
+  const files = image ? [new AttachmentBuilder(image.url, { name: image.name })] : undefined;
+
   if (target) {
     try {
       const channel = await interaction.client.channels.fetch(target.channelId);
       if (channel?.isTextBased()) {
-        await channel.messages.edit(target.messageId, post);
+        // 新しい画像があれば差し替え、なければ attachments を指定せず既存の画像を残す
+        await channel.messages.edit(target.messageId, files ? { ...post, files, attachments: [] } : post);
         await setReportMessage(reportId, target.channelId, target.messageId);
         return;
       }
@@ -416,6 +465,6 @@ async function publishReport(
     }
   }
 
-  const message = await (interaction.channel as GuildTextBasedChannel).send(post);
+  const message = await (interaction.channel as GuildTextBasedChannel).send(files ? { ...post, files } : post);
   await setReportMessage(reportId, message.channelId, message.id);
 }

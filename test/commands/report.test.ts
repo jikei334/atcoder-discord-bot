@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildReportPost } from '../../src/commands/report';
+import { buildReportPost, validateReportImage } from '../../src/commands/report';
 
 const base = {
   reportId: '7d1f3c2e-1111-2222-3333-444455556666',
@@ -40,5 +40,22 @@ describe('buildReportPost', () => {
     const a = buildReportPost({ ...base, solvedProblems: [], comment: '' }).embeds[0].toJSON().color;
     const b = buildReportPost({ ...base, solvedProblems: ['A'], comment: 'x' }).embeds[0].toJSON().color;
     expect(a).toBe(b);
+  });
+});
+
+describe('validateReportImage', () => {
+  const MB = 1024 * 1024;
+
+  it.each(['image/gif', 'image/png', 'image/jpeg', 'image/webp'])('%s は添付できる', contentType => {
+    expect(validateReportImage({ contentType, size: 1 * MB })).toBeNull();
+  });
+
+  it.each([['video/mp4'], ['application/pdf'], ['text/plain'], [null]])('%s は添付できない', contentType => {
+    expect(validateReportImage({ contentType, size: 1 * MB })).toBe('添付できるのは画像（GIF・PNG・JPEG など）だけです。');
+  });
+
+  it('10MB ちょうどまでは添付でき、超えるとエラー', () => {
+    expect(validateReportImage({ contentType: 'image/gif', size: 10 * MB })).toBeNull();
+    expect(validateReportImage({ contentType: 'image/gif', size: 10 * MB + 1 })).toBe('添付できる画像は 10MB までです。');
   });
 });
