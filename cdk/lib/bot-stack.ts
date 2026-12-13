@@ -3,7 +3,8 @@ import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import { Construct } from 'constructs';
 
-const REPO_URL = 'https://github.com/jikei334/atcoder-discord-bot.git';
+const GITHUB_REPO = 'jikei334/atcoder-discord-bot';
+const REPO_URL = `https://github.com/${GITHUB_REPO}.git`;
 const REPO_BRANCH = 'main';
 
 export class BotStack extends cdk.Stack {
@@ -145,7 +146,53 @@ EOF`,
       userDataCausesReplacement: true,
     });
 
+    // ── GitHub Actions からのデプロイ用ロール（OIDC） ─────────────────────
+    // GitHub の OIDC プロバイダーは 1 アカウントに 1 つしか作れないため、
+    // 既に存在する場合は `cdk deploy -c githubOidcProviderArn=<ARN>` で既存のものを使う
+    const githubOidcProviderArn: string = this.node.tryGetContext('githubOidcProviderArn')
+      ?? new iam.OidcProviderNative(this, 'GitHubOidcProvider', {
+        url: 'https://token.actions.githubusercontent.com',
+        clientIds: ['sts.amazonaws.com'],
+        thumbprints: [
+          '6938fd4d98bab03faadb97b34396831e3780aea1',
+          '1c58a3a8518e8759bf075b76b750d4f2df264fcd',
+        ],
+      }).oidcProviderArn;
+
+    // main ブランチで動くワークフローからのみ引き受け可能
+    const deployRole = new iam.Role(this, 'GitHubDeployRole', {
+      assumedBy: new iam.WebIdentityPrincipal(githubOidcProviderArn, {
+        StringEquals: {
+          'token.actions.githubusercontent.com:aud': 'sts.amazonaws.com',
+          'token.actions.githubusercontent.com:sub': `repo:${GITHUB_REPO}:ref:refs/heads/${REPO_BRANCH}`,
+        },
+      }),
+      description: 'GitHub Actions から SSM 経由でアプリをデプロイするためのロール',
+      maxSessionDuration: cdk.Duration.hours(1),
+    });
+    deployRole.addToPolicy(new iam.PolicyStatement({
+      actions: ['cloudformation:DescribeStackResources'],
+      resources: [this.stackId],
+    }));
+    deployRole.addToPolicy(new iam.PolicyStatement({
+      actions: ['ssm:SendCommand'],
+      resources: [
+        `arn:aws:ec2:${this.region}:${this.account}:instance/${instance.instanceId}`,
+        `arn:aws:ssm:${this.region}::document/AWS-RunShellScript`,
+      ],
+    }));
+    deployRole.addToPolicy(new iam.PolicyStatement({
+      actions: ['ssm:GetCommandInvocation'],
+      resources: ['*'],
+    }));
+    // ─────────────────────────────────────────────────────────────────
+
     // デプロイ後に表示される情報
+    new cdk.CfnOutput(this, 'GitHubDeployRoleArn', {
+      description: 'GitHub の Variables に AWS_DEPLOY_ROLE_ARN として設定する',
+      value: deployRole.roleArn,
+    });
+
     new cdk.CfnOutput(this, 'ConnectCommand', {
       description: 'SSM で接続するコマンド',
       value: `aws ssm start-session --target ${instance.instanceId} --region ${this.region}`,

@@ -1,0 +1,57 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# デプロイは同時に1つだけ。実行中のものは中断せず、後続は待たせる
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    name: Deploy to EC2
+    needs: ci
+    runs-on: ubuntu-latest
+    # main 以外（workflow_dispatch で別ブランチを指定した場合など）はデプロイしない
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_DEPLOY_ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+    steps:
+      - name: Check deploy settings
+        id: check
+        run: |
+          if [ -z "$AWS_DEPLOY_ROLE_ARN" ]; then
+            echo "::warning::Variables に AWS_DEPLOY_ROLE_ARN が未設定のため、デプロイをスキップします"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.enabled == 'true'
+
+      - uses: aws-actions/configure-aws-credentials@v6.3.1
+        if: steps.check.outputs.enabled == 'true'
+        with:
+          role-to-assume: ${{ env.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ap-northeast-1
+
+      - name: Backup database
+        if: steps.check.outputs.enabled == 'true'
+        run: bash cdk/backup.sh
+
+      - name: Deploy application
+        if: steps.check.outputs.enabled == 'true'
+        run: bash cdk/ssm-run.sh --timeout 1800 cdk/remote/deploy-app.sh "$GITHUB_SHA"

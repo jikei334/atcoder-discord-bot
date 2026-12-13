@@ -118,7 +118,7 @@ PostgreSQL のデータは `./postgres_data/` ディレクトリに保存され�
 
 ```bash
 # リポジトリをクローン
-git clone --branch aws https://github.com/jikei334/atcoder-discord-bot.git
+git clone https://github.com/jikei334/atcoder-discord-bot.git
 cd atcoder-discord-bot/cdk
 npm install
 
@@ -162,6 +162,47 @@ cdk destroy
 journalctl -u atcoder-bot -f          # Bot のログ
 cat /var/log/atcoder-bot-setup.log    # 初回セットアップログ
 ```
+
+## CI/CD（GitHub Actions）
+
+| ワークフロー | タイミング | 内容 |
+|---|---|---|
+| `CI`（`.github/workflows/ci.yml`） | PR 作成・更新時 | バックエンドの型チェック + テスト、フロントエンドのビルド、CDK の型チェック |
+| `Deploy`（`.github/workflows/deploy.yml`） | main への push 時（手動実行も可） | CI → DB バックアップ → EC2 上でアプリ更新 |
+
+デプロイは SSM 経由で EC2 上の `cdk/remote/deploy-app.sh` を実行します（SSH ポートは不要）。
+
+1. `git pull`（対象コミットまで fast-forward）
+2. `docker-compose build` → `systemctl restart atcoder-bot`
+3. bot / web コンテナの起動を確認
+4. `src/commands/` か `src/deploy.ts` に変更があった場合のみスラッシュコマンドを再登録
+5. 古いイメージを削除
+
+### セットアップ（初回のみ）
+
+AWS の認証は OIDC で行うため、アクセスキーを GitHub に登録する必要はありません。
+
+1. CDK スタックを更新して、GitHub Actions 用の OIDC プロバイダーと IAM ロールを作成する
+
+   ```bash
+   cd cdk
+   npm run deploy   # バックアップ → cdk deploy
+   ```
+
+   > AWS アカウントに GitHub の OIDC プロバイダー（`token.actions.githubusercontent.com`）が既にある場合は、
+   > `npx cdk deploy -c githubOidcProviderArn=arn:aws:iam::<アカウントID>:oidc-provider/token.actions.githubusercontent.com` で既存のものを使ってください。
+
+2. 出力された `GitHubDeployRoleArn` を、GitHub リポジトリの **Settings → Secrets and variables → Actions → Variables** に `AWS_DEPLOY_ROLE_ARN` として登録する
+
+   ```bash
+   gh variable set AWS_DEPLOY_ROLE_ARN --body "arn:aws:iam::<アカウントID>:role/..."
+   ```
+
+`AWS_DEPLOY_ROLE_ARN` が未設定の間は、Deploy ワークフローは CI だけ実行してデプロイをスキップします。
+
+### 手動デプロイ
+
+GitHub の Actions タブから `Deploy` ワークフローを `Run workflow` で実行できます（main ブランチのみ）。
 
 ## インフラ
 
